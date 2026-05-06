@@ -1,0 +1,74 @@
+diff --git a/codex-rs/tui/src/app/side.rs b/codex-rs/tui/src/app/side.rs
+index 59f3d71..8c46814 100644
+--- a/codex-rs/tui/src/app/side.rs
++++ b/codex-rs/tui/src/app/side.rs
+@@ -546,7 +546,10 @@ impl App {
+             .await;
+ 
+         let fork_config = self.side_fork_config();
+-        match app_server.fork_thread(fork_config, parent_thread_id).await {
++        match app_server
++            .fork_thread_for_side(fork_config, parent_thread_id)
++            .await
++        {
+             Ok(forked) => {
+                 let child_thread_id = forked.session.thread_id;
+                 let channel = self.ensure_thread_channel(child_thread_id);
+diff --git a/codex-rs/tui/src/app_server_session.rs b/codex-rs/tui/src/app_server_session.rs
+index 9aafe9a..223f376 100644
+--- a/codex-rs/tui/src/app_server_session.rs
++++ b/codex-rs/tui/src/app_server_session.rs
+@@ -390,18 +390,47 @@ impl AppServerSession {
+         &mut self,
+         config: Config,
+         thread_id: ThreadId,
++    ) -> Result<AppServerStartedThread> {
++        self.fork_thread_inner(config, thread_id, /*exclude_turns*/ false)
++            .await
++    }
++
++    /// Variant of [`Self::fork_thread`] for ephemeral side conversations.
++    ///
++    /// Side conversations always discard the forked thread's `turns` payload (see
++    /// [`crate::app::App::install_side_thread_snapshot`]), so populating and shipping
++    /// them is wasted work. With long parent conversations the TUI's single
++    /// `select!` loop sits blocked while the server materializes the full turn list,
++    /// which presents to the user as a freeze. Skipping turn population keeps the
++    /// fork response small and the await short.
++    pub(crate) async fn fork_thread_for_side(
++        &mut self,
++        config: Config,
++        thread_id: ThreadId,
++    ) -> Result<AppServerStartedThread> {
++        self.fork_thread_inner(config, thread_id, /*exclude_turns*/ true)
++            .await
++    }
++
++    async fn fork_thread_inner(
++        &mut self,
++        config: Config,
++        thread_id: ThreadId,
++        exclude_turns: bool,
+     ) -> Result<AppServerStartedThread> {
+         let request_id = self.next_request_id();
++        let mut params = thread_fork_params_from_config(
++            config.clone(),
++            thread_id,
++            self.thread_params_mode(),
++            self.remote_cwd_override.as_deref(),
++        );
++        params.exclude_turns = exclude_turns;
+         let response: ThreadForkResponse = self
+             .client
+             .request_typed(ClientRequest::ThreadFork {
+                 request_id,
+-                params: thread_fork_params_from_config(
+-                    config.clone(),
+-                    thread_id,
+-                    self.thread_params_mode(),
+-                    self.remote_cwd_override.as_deref(),
+-                ),
++                params,
+             })
+             .await
+             .map_err(|err| {
